@@ -189,7 +189,7 @@
     "services": true,
     "process": true,
     "portrait": false,
-    "stats": true
+    "stats": false
   },
   "start": {
     "meeting": "https://calendly.com/mohammedjihad370/30min"
