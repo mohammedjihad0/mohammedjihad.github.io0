@@ -162,6 +162,19 @@ dialog::backdrop{background:rgba(0,0,0,.9)}
 .media img,.media video,.media iframe{display:block;width:100%;max-height:66vh;object-fit:contain;border:0}
 .media .thumb img{position:static;height:auto}
 .media iframe{aspect-ratio:16/9}
+.vp{position:relative;width:100%;display:grid;place-items:center;background:#000;cursor:pointer;user-select:none;-webkit-user-select:none}
+.media .vp video{max-height:66vh}
+.vp:fullscreen video{max-height:none;width:100vw;height:100vh}
+.vp button{display:grid;place-items:center;border:0;padding:0;cursor:pointer;background:none;color:#fff}
+.vp svg{width:22px;height:22px;fill:currentColor}
+.vp .vp-big{position:absolute;left:50%;top:50%;translate:-50% -50%;width:74px;height:74px;border-radius:50%;background:var(--fill);color:var(--on);box-shadow:0 8px 34px rgba(0,0,0,.55)}
+.vp .vp-big svg{width:30px;height:30px}
+.vp:not(.paused) .vp-big{display:none}
+.vp-bar{position:absolute;left:0;right:0;bottom:0;display:flex;align-items:center;gap:8px;padding:30px 12px 8px;background:linear-gradient(transparent,rgba(0,0,0,.8));cursor:default;opacity:0;pointer-events:none;transition:opacity .25s}
+.vp.paused .vp-bar,.vp.show .vp-bar,.vp-bar:focus-within{opacity:1;pointer-events:auto}
+.vp-bar button{width:40px;height:40px;flex:none;border-radius:8px}
+.vp-err{margin:0;padding:70px 20px}
+.vp-bar input{flex:1;min-width:0;height:22px;margin:0;accent-color:var(--orange);cursor:pointer}
 .dbody{padding:22px clamp(18px,3vw,30px) 28px;display:grid;gap:16px}
 .dbody h3{font-size:2rem}
 .facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:14px}
@@ -356,24 +369,60 @@ $("#myName").append(el("span","",parts.shift()||""), " ", el("span","",parts.joi
 
 /* player */
 const dlg = $("#dlg"), media = $("#media"), body = $("#dbody");
+/* clean player for uploaded video files: no site names, logos or time stamps */
+const SHAPE = {play:"M7 4v16l14-8z", pause:"M6 4h4v16H6zM14 4h4v16h-4z", sound:"M3 9v6h4l5 5V4L7 9zM15 8.5v7a4.5 4.5 0 0 0 0-7zM15 3.2v2.1a7 7 0 0 1 0 13.4v2.1a9 9 0 0 0 0-17.6z", muted:"M3 9v6h4l5 5V4L7 9zM15.5 8l-1.4 1.4L16.7 12l-2.6 2.6 1.4 1.4 2.6-2.6 2.5 2.6 1.4-1.4-2.5-2.6 2.5-2.6L20.6 8l-2.5 2.6z", full:"M4 4h6v2H6v4H4zM14 4h6v6h-2V6h-4zM4 14h2v4h4v2H4zM18 14h2v6h-6v-2h4z"};
+function player(url){
+  const box = el("div","vp paused"), v = el("video"), bar = el("div","vp-bar"), seek = el("input");
+  v.src = url; v.playsInline = true; v.preload = "auto"; v.setAttribute("playsinline","");
+  box.tabIndex = 0; box.setAttribute("aria-label","Video. Space plays or pauses.");
+  const icon = (b, name, label) => { b.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${SHAPE[name]}"/></svg>`; b.setAttribute("aria-label", label); b.title = label; };
+  const key = (cls, name, label, run) => { const b = el("button",cls); b.type = "button"; icon(b, name, label); b.onclick = e => { e.stopPropagation(); run(); wake(); }; return b; };
+  const toggle = () => { if (v.paused) v.play().catch(() => {}); else v.pause(); };
+  const full = () => { if (document.fullscreenElement) document.exitFullscreen(); else if (box.requestFullscreen) box.requestFullscreen(); else if (v.webkitEnterFullscreen) v.webkitEnterFullscreen(); };
+  let timer = 0;
+  const wake = () => { box.classList.add("show"); clearTimeout(timer); timer = setTimeout(() => box.classList.remove("show"), 2600); };
+  const big = key("vp-big","play","Play",toggle), pp = key("","play","Play",toggle), mute = key("","sound","Mute",() => v.muted = !v.muted), fs = key("","full","Full screen",full);
+  seek.type = "range"; seek.min = 0; seek.max = 1000; seek.value = 0; seek.setAttribute("aria-label","Position"); seek.setAttribute("aria-valuetext","Video position");
+  seek.oninput = () => { if (v.duration) v.currentTime = seek.value / 1000 * v.duration; wake(); };
+  const state = () => { box.classList.toggle("paused", v.paused); icon(pp, v.paused ? "play" : "pause", v.paused ? "Play" : "Pause"); };
+  v.onplay = () => { state(); wake(); }; v.onpause = state;
+  v.ontimeupdate = () => { if (v.duration) seek.value = Math.round(v.currentTime / v.duration * 1000); };
+  v.onvolumechange = () => icon(mute, v.muted ? "muted" : "sound", v.muted ? "Unmute" : "Mute");
+  v.onerror = () => box.replaceChildren(el("p","vp-err","This video could not be played."));
+  box.onclick = e => { if (!bar.contains(e.target)) toggle(); };
+  box.onpointermove = wake;
+  box.onkeydown = e => {
+    const k = e.key.toLowerCase();
+    if (e.target.tagName === "BUTTON" && (k === " " || k === "enter")) return;
+    if (k === " " || k === "k") toggle(); else if (k === "m") v.muted = !v.muted; else if (k === "f") full();
+    else if (e.target !== seek && (k === "arrowright" || k === "arrowleft")) v.currentTime += k === "arrowright" ? 5 : -5; else return;
+    e.preventDefault(); wake();
+  };
+  bar.append(pp, seek, mute, fs); box.append(v, big, bar);
+  box.start = () => { box.focus({preventScroll:true}); v.play().catch(() => {}); };
+  return box;
+}
 function embed(url){
-  if (/\.(mp4|webm|mov)(\?|$)/i.test(url)) { const v = el("video"); v.src = url; v.controls = true; v.autoplay = true; v.playsInline = true; return v; }
+  if (/\.(mp4|webm|mov|m4v)(\?|$)/i.test(url)) return player(url);
   if (!window.CAN_EMBED) return null;
   let m, to = "", id = youtubeId(url);
-  if (id) to = `https://www.youtube.com/embed/${id}?autoplay=1&rel=0`;
+  if (id) to = `https://www.youtube.com/embed/${id}?autoplay=1&rel=0&controls=0&iv_load_policy=3&playsinline=1`;
   else if ((m = url.match(/vimeo\.com\/(\d+)/))) to = `https://player.vimeo.com/video/${m[1]}?autoplay=1`;
   else if ((m = url.match(/drive\.google\.com\/file\/d\/([\w-]+)/))) to = `https://drive.google.com/file/d/${m[1]}/preview`;
   if (!to) return null;
   const f = el("iframe"); f.src = to; f.title = "Video"; f.allow = "autoplay; fullscreen; picture-in-picture"; f.allowFullscreen = true; return f;
 }
 function open(title, link, fallback, facts){
-  const url = web(link), player = url && embed(url);
-  media.replaceChildren(player || fallback);
+  const url = web(link), view = url && embed(url);
+  media.replaceChildren(view || fallback);
   body.replaceChildren(el("h3","",title));
   const shown = (facts||[]).filter(f => f[1]);
   if (shown.length) { const g = el("div","facts"); shown.forEach(([k,v]) => { const d = el("div"); d.append(el("span","",k), document.createTextNode(v)); g.append(d); }); body.append(g); }
-  if (url) { const a = el("a", player ? "btn" : "btn hot", player ? "Open original ↗" : "Watch video ↗"); a.href = url; a.target = "_blank"; a.rel = "noopener"; a.style.justifySelf = "start"; body.append(a); }
+  /* when the video plays here, nothing sends the visitor away to another site */
+  if (url && !view) { const a = el("a","btn hot","Watch video ↗"); a.href = url; a.target = "_blank"; a.rel = "noopener"; a.style.justifySelf = "start"; body.append(a); }
+  if (view && view.tagName === "IFRAME" && view.requestFullscreen) { const b = el("button","btn","Full screen ⛶"); b.type = "button"; b.style.justifySelf = "start"; b.onclick = () => view.requestFullscreen(); body.append(b); }
   dlg.showModal();
+  if (view && view.start) view.start();
 }
 $("#close").onclick = () => dlg.close();
 dlg.addEventListener("click", e => { if (e.target === dlg) dlg.close(); });

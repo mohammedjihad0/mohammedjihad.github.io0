@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="robots" content="noindex">
 <meta name="referrer" content="no-referrer">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data: blob: https:; connect-src 'self' https://api.github.com">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data: blob: https:; media-src 'self' blob:; connect-src 'self' https://api.github.com">
 <title>Portfolio Admin</title>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@600&family=Hind+Siliguri:wght@400;500;600&family=Inter:wght@400;600&display=swap">
 <style>
@@ -271,6 +271,17 @@ async function publish(){
       }
       o[k] = done.get(v);
     }
+    const clips = copy.projects.filter(p => videos.has(p.video));
+    for (let i=0; i<clips.length; i++) {
+      const id = clips[i].video, file = videos.get(id);
+      if (!file.path) {
+        say(T(`ভিডিও আপলোড হচ্ছে ${i+1}/${clips.length} (${mb(file.size)})… পেজ বন্ধ করবেন না।`, `Uploading video ${i+1}/${clips.length} (${mb(file.size)})… keep this page open.`));
+        const path = `assets/uploads/${id.slice(7)}`;
+        await gh(`/contents/${path}`, {method:"PUT", body:JSON.stringify({message:"Upload portfolio video", content:await readB64(file), branch:auth.branch})});
+        file.path = path; /* a retry after a later error does not upload it twice */
+      }
+      clips[i].video = file.path;
+    }
     say(T("সেভ হচ্ছে…", "Saving…"));
     const res = await gh(`/contents/data.json`, {method:"PUT", body:JSON.stringify({message:"Update portfolio content", content:toB64(JSON.stringify(copy,null,2)+"\n"), sha, branch:auth.branch})});
     sha = res.content.sha;
@@ -312,6 +323,48 @@ function resize(file, max){
     im.src = url;
   });
 }
+/* A chosen video file waits in memory and becomes assets/uploads/… when published */
+const VIDEO_MAX = 40 * 1024 * 1024, videos = new Map();
+const mb = n => (n / 1048576).toFixed(1) + " MB";
+const readB64 = file => new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result.slice(r.result.indexOf(",") + 1)); r.onerror = () => no(new Error(T("ভিডিও ফাইলটা পড়া যায়নি।","Could not read the video file."))); r.readAsDataURL(file); });
+/* checks that the browser can play the file, and takes one frame as the thumbnail */
+function probe(file){
+  return new Promise((ok, no) => {
+    const v = el("video"), url = URL.createObjectURL(file);
+    const timer = setTimeout(() => fail(), 15000);
+    const done = () => { clearTimeout(timer); v.onloadedmetadata = v.onseeked = v.onerror = null; v.removeAttribute("src"); v.load(); URL.revokeObjectURL(url); };
+    const fail = () => { done(); no(); };
+    v.muted = true; v.preload = "auto"; v.onerror = fail;
+    v.onloadedmetadata = () => { if (!v.videoWidth) return fail(); v.currentTime = Math.min(2, (v.duration || 0) / 4) || 0.1; };
+    v.onseeked = () => {
+      const k = Math.min(1, 1280 / Math.max(v.videoWidth, v.videoHeight)), c = el("canvas"); c.width = Math.round(v.videoWidth * k); c.height = Math.round(v.videoHeight * k);
+      c.getContext("2d").drawImage(v, 0, 0, c.width, c.height);
+      const out = {tall:v.videoHeight > v.videoWidth, frame:c.toDataURL("image/jpeg", .85)}; done(); ok(out);
+    };
+    v.src = url;
+  });
+}
+function videoInput(p){
+  const wrap = el("div","row"), file = el("input"), pick = el("label","",T("অথবা ভিডিও ফাইল আপলোড করুন (MP4, সর্বোচ্চ 40 MB)","Or upload a video file (MP4, up to 40 MB)"));
+  file.type = "file"; file.accept = "video/mp4,video/webm,.mp4,.webm,.m4v,.mov"; pick.append(file);
+  const waiting = videos.get(p.video), stored = /^assets\/\S+\.(mp4|webm|mov|m4v)$/i.test(p.video || "");
+  if (waiting || stored) {
+    const note = el("p","muted", waiting ? T(`ভিডিও ফাইল বাছাই হয়েছে: ${waiting.name} (${mb(waiting.size)})। পাবলিশ করলে আপলোড হবে।`, `Video file chosen: ${waiting.name} (${mb(waiting.size)}). It uploads when you publish.`) : T("এই প্রজেক্টে আপলোড করা ভিডিও আছে।","This project uses an uploaded video."));
+    const clear = btn(T("ভিডিও সরাও","Remove video"), () => { if (waiting ? p.image === waiting.frame : true) p.image = ""; p.video = ""; changed(); render(); }, "small danger"); clear.style.justifySelf = "start";
+    wrap.append(note, clear);
+  } else wrap.append(field(T("ভিডিও লিংক","Video link"), p.video, v => p.video = v, {type:"text",hint:T("YouTube, Vimeo, Drive, Facebook বা Instagram লিংক","YouTube, Vimeo, Drive, Facebook or Instagram link")}));
+  file.onchange = async () => {
+    const f = file.files[0]; if (!f) return;
+    if (!auth) { file.value = ""; return say(T("ভিডিও আপলোড করতে টোকেন দিয়ে লগইন করুন।","Sign in with your token to upload videos."),"bad"); }
+    if (f.size > VIDEO_MAX) { file.value = ""; return say(T(`ফাইলটা ${mb(f.size)}। 40 MB-এর নিচে এক্সপোর্ট করুন (1080p বা 720p, H.264)।`, `This file is ${mb(f.size)}. Export it under 40 MB (1080p or 720p, H.264).`),"bad"); }
+    say(T("ভিডিও পরীক্ষা হচ্ছে…","Checking the video…"));
+    let info; try { info = await probe(f); } catch (e) { file.value = ""; return say(T("এই ভিডিও ব্রাউজারে চলবে না। H.264 কোডেকে MP4 এক্সপোর্ট করে দিন।","This video will not play in a browser. Export it as an H.264 MP4."),"bad"); }
+    const ext = (f.name.match(/\.(mp4|webm|mov|m4v)$/i) || [0,"mp4"])[1].toLowerCase(), id = `upload:${Date.now().toString(36)}.${ext}`;
+    f.frame = info.frame; videos.set(id, f); p.video = id; if (!p.image) p.image = info.frame; p.shape = info.tall ? "vertical" : "wide";
+    changed(); render();
+  };
+  wrap.append(pick); return wrap;
+}
 function picture(label, obj, key){
   const box = el("div","row"), l = el("label","",label), i = el("input"); i.type = "file"; i.accept = "image/*";
   const view = el("img"); view.alt = ""; view.style.cssText = "max-width:220px;max-height:150px;border-radius:10px";
@@ -345,7 +398,7 @@ function commitDraft(){
   const p = editing.p;
   p.title = (p.title || "").trim(); p.video = (p.video || "").trim();
   if (/^[\w-]+(\.[\w-]+)+\/\S*$/.test(p.video)) p.video = "https://" + p.video; /* link pasted without https:// */
-  const missing = [!p.title && T("প্রজেক্টের নাম","project name"), !p.type && T("ধরন","type"), !/^https?:\/\/\S+$/i.test(p.video) && T("সঠিক ভিডিও লিংক","a valid video link")].filter(Boolean);
+  const missing = [!p.title && T("প্রজেক্টের নাম","project name"), !p.type && T("ধরন","type"), !(videos.has(p.video) || /^(https?:\/\/|assets\/)\S+$/i.test(p.video)) && T("ভিডিও লিংক বা ফাইল","a video link or file")].filter(Boolean);
   if (missing.length) { say(T(`প্রজেক্টটা যোগ হয়নি। বাকি আছে: ${missing.join(", ")}।`, `The project was not added. Still needed: ${missing.join(", ")}.`),"bad"); return false; }
   if (editing.index == null) D.projects.unshift(p); else D.projects[editing.index] = p;
   return true;
@@ -359,10 +412,11 @@ function projects(panel){
   const a = el("div","two");
   a.append(field(T("প্রজেক্টের নাম *","Project name *"), p.title, v => p.title = v), field(T("ধরন *","Type *"), p.type, v => p.type = v, {options:D.types.map(t => [t.name,t.name])}));
   const b = el("div","two");
-  b.append(field(T("ভিডিও লিংক *","Video link *"), p.video, v => p.video = v, {type:"url",hint:T("YouTube, Vimeo, Drive, Facebook বা Instagram লিংক","YouTube, Vimeo, Drive, Facebook or Instagram link")}), field(T("ভিডিওর আকার","Video shape"), p.shape, v => p.shape = v, {options:[["wide",T("আড়াআড়ি (16:9)","Landscape (16:9)")],["vertical",T("লম্বা (Reels / Shorts)","Vertical (Reels / Shorts)")]]}));
+  b.style.alignItems = "start";
+  b.append(videoInput(p), field(T("ভিডিওর আকার","Video shape"), p.shape, v => p.shape = v, {options:[["wide",T("আড়াআড়ি (16:9)","Landscape (16:9)")],["vertical",T("লম্বা (Reels / Shorts)","Vertical (Reels / Shorts)")]]}));
   const c = el("div","two");
   c.append(field(T("ক্লায়েন্ট","Client"), p.client, v => p.client = v), field(T("আপনার ভূমিকা","Your role"), p.role, v => p.role = v, {hint:"Edit, motion, color"}));
-  f.append(a, b, el("p","muted",T("ভালো কোয়ালিটির জন্য YouTube (Unlisted) লিংক দিন। ড্রাইভের ভিডিও কম কোয়ালিটিতে চলতে পারে।","For good quality use a YouTube (Unlisted) link. Drive videos may play in low quality.")), c, field(T("ছোট বর্ণনা","Short description"), p.about, v => p.about = v, {area:true}), picture(T("থাম্বনেইল (না দিলে YouTube থেকে আসবে)","Thumbnail (taken from YouTube if left empty)"), p, "image"));
+  f.append(a, b, el("p","muted",T("শুধু ভিডিওটাই চলুক (কোনো চ্যানেলের নাম, লোগো বা সময় ছাড়া) চাইলে ভিডিও ফাইল আপলোড করুন। YouTube লিংকে YouTube-এর নাম ও লোগো কিছুটা দেখা যায়।","To show only the video (no channel name, logo or time), upload the video file. A YouTube link still shows some YouTube branding.")), c, field(T("ছোট বর্ণনা","Short description"), p.about, v => p.about = v, {area:true}), picture(T("থাম্বনেইল (না দিলে ভিডিও বা YouTube থেকে আসবে)","Thumbnail (taken from the video or YouTube if left empty)"), p, "image"));
   const acts = el("div","acts"); acts.style.justifyContent = "flex-start";
   const save = el("button","hot",isNew ? T("তালিকায় যোগ করো","Add to list") : T("পরিবর্তন রাখো","Keep changes")); save.type = "submit"; acts.append(save);
   if (!isNew) acts.append(btn(T("বাতিল","Cancel"), () => { editing = null; render(); }, ""));
